@@ -1,0 +1,89 @@
+{
+  "name": "claude-provider-switcher",
+  "displayName": "Claude Provider Switcher",
+  "description": "Switch Claude Code extension between Claude Subscription and AWS Bedrock with a single click.",
+  "version": "0.1.0",
+  "publisher": "sanjai4334",
+  "author": {
+    "name": "Sanjai"
+  },
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sanjai4334/claude-provider-switcher.git"
+  },
+  "license": "MIT",
+  "keywords": [
+    "claude",
+    "claude-code",
+    "bedrock",
+    "aws",
+    "provider-switcher"
+  ],
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "claudeProviderSwitcher.switchProvider",
+        "title": "Claude: Switch Provider"
+      },
+      {
+        "command": "claudeProviderSwitcher.configureBedrock",
+        "title": "Claude: Configure AWS Bedrock"
+      }
+    ],
+    "configuration": {
+      "title": "Claude Provider Switcher",
+      "properties": {
+        "claudeProviderSwitcher.bedrock.region": {
+          "type": "string",
+          "default": "us-east-1",
+          "scope": "machine",
+          "description": "AWS region for Amazon Bedrock (AWS_REGION)."
+        },
+        "claudeProviderSwitcher.bedrock.apiKey": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Amazon Bedrock long-term API key (AWS_BEARER_TOKEN_BEDROCK)."
+        },
+        "claudeProviderSwitcher.bedrock.models": {
+          "type": "array",
+          "default": [],
+          "scope": "machine",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of AWS Bedrock model IDs or inference profile IDs to switch between."
+        },
+        "claudeProviderSwitcher.bedrock.smallFastModelId": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Optional fast/small Bedrock model ID (ANTHROPIC_SMALL_FAST_MODEL)."
+        },
+        "claudeProviderSwitcher.bedrock.maxOutputTokens": {
+          "type": "string",
+          "default": "4096",
+          "scope": "machine",
+          "description": "CLAUDE_CODE_MAX_OUTPUT_TOKENS value when using Bedrock."
+        },
+        "claudeProviderSwitcher.bedrock.maxThinkingTokens": {
+          "type": "string",
+          "default": "1024",
+          "scope": "machine",
+          "description": "MAX_THINKING_TOKENS value when using Bedrock."
+        }
+      }
+    }
+  }
+}
