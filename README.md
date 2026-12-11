@@ -1,4 +1,4 @@
-# Claude Provider Switcher
+# Claude AWS Provider Switcher
 
 Switch the **Claude Code** VS Code extension between your **Claude Subscription** (Pro / Max) and **AWS Bedrock** with a single click from the status bar.
 
