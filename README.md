@@ -12,40 +12,27 @@ Switch the **Claude Code** VS Code extension between your **Claude Subscription*
 ## Prerequisites
 
 - The **Claude Code** VS Code extension (`anthropic.claude-code`) installed.
-- An **Amazon Bedrock API key** (generated from the AWS Bedrock Console under **API Keys → Long-term API keys**) and at least one enabled **Bedrock Model ID** or **Inference Profile ID** (e.g. `us.anthropic.claude-3-7-sonnet-20250219-v1:0`).
+- An **Amazon Bedrock API key** (long-term key starting with `ABSK` from the AWS Bedrock Console under **API Keys → Long-term API keys**) and your enabled **Bedrock Model IDs** / **Inference Profile IDs**.
 
-## Setup
+## Setup & Usage
 
-### Option 1: Using the Setup Wizard (Recommended)
+1. Click **`Claude: Subscription`** in the bottom-right status bar (or press `Ctrl+Shift+P` / `Cmd+Shift+P`, type `Claude: Switch Provider`, and press `Enter`).
+2. Pick **Configure AWS Bedrock...**.
+3. **Region**: Type your AWS region (e.g. `ap-south-1` or `us-east-1`) and press `Enter`.
+4. **API Key**: Paste your Bedrock API key and press `Enter`.
+5. **Models**: Paste one or more comma-separated model IDs and press `Enter`, for example:
+   ```text
+   global.anthropic.claude-sonnet-4-6,global.anthropic.claude-opus-4-6-v1,global.anthropic.claude-haiku-4-5-20251001-v1:0
+   ```
+6. Pick **Switch Now** (or click the status bar item / run `Claude: Switch Provider` and pick a model such as `global.anthropic.claude-sonnet-4-6`).
+7. Click **Reload Window** when prompted.
+8. Open a new Claude Code chat and type `hi` to verify.
 
-1. Install **Claude AWS Provider Switcher** and reload the IDE (`Ctrl+Shift+P` / `Cmd+Shift+P` → **Developer: Reload Window**).
-2. Click **`Claude: Subscription`** in the bottom-right status bar (or run **`Claude: Switch Provider`** from the Command Palette).
-3. Select **Configure AWS Bedrock...** and enter:
-   - **AWS Region**: The region where your Bedrock key and models are enabled (e.g. `us-east-1`, `us-west-2`, `ap-south-1`).
-   - **AWS Bedrock API Key**: Your `AWS_BEARER_TOKEN_BEDROCK` token.
-   - **AWS Bedrock Model IDs**: One or more model/inference profile IDs, comma-separated.
-4. Choose **Switch Now** (or click the status bar item anytime) and click **Reload Window** when prompted so Claude Code picks up the updated environment.
+### Switching Back to Claude Subscription
 
-### Option 2: Manual `settings.json` Configuration
-
-Open User `settings.json` (`Ctrl+Shift+P` / `Cmd+Shift+P` → **Preferences: Open User Settings (JSON)**) and add:
-
-```json
-{
-  "claudeProviderSwitcher.bedrock.region": "us-east-1",
-  "claudeProviderSwitcher.bedrock.apiKey": "your-bedrock-api-key",
-  "claudeProviderSwitcher.bedrock.models": [
-    "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-    "us.anthropic.claude-3-5-haiku-20241022-v1:0"
-  ]
-}
-```
-
-## Switching Providers
-
-- Click **`Claude: Subscription`** or **`Claude: <model>`** in the bottom-right status bar.
-- Pick **Claude Subscription** to clear the Bedrock variables and restore your Claude Pro/Max login, or pick any **AWS Bedrock** model to activate it.
-- Click **Reload Window** when prompted, then open a new Claude Code chat.
+1. Click **`Claude: ...`** in the bottom-right status bar (or run `Claude: Switch Provider`).
+2. Pick **Claude Subscription**.
+3. Click **Reload Window** when prompted.
 
 ## Extension Settings
 
