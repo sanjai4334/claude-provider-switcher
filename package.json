@@ -1,5 +1,5 @@
 {
-  "name": "claude-code-provider-switcher",
+  "name": "claude-profile-switcher",
   "displayName": "Claude Provider Switcher",
   "description": "Switch Claude Code extension between Claude Subscription and AWS Bedrock with a single click.",
   "version": "0.1.0",
