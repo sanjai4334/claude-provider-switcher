@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+
+- Detect stale model settings after Restart Extensions and offer a window reload before migration or model edits.
+
+## 0.5.0
+
+- Enable Python UTF-8 mode and UTF-8 streams for uv and LiteLLM on Windows, macOS and Linux.
+- Separate dependency preparation from local startup with configurable timeouts, progress and cancellation.
+- Add filtered provider logs, retry actions and copyable diagnostics.
+- Document installation, provider setup, credentials and troubleshooting.
+
 ## 0.4.0
 
 - Group providers, search hidden model IDs and show friendly names in the picker and status bar.

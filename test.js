@@ -31,15 +31,29 @@ function setup(fail = false) {
   };
   const cfg = {
     get: (k) => data[k],
-    inspect: (k) => ({ globalValue: data[k] }),
+    inspect: (k) => ({
+      globalValue: data[k],
+      defaultValue:
+        require("./package.json").contributes.configuration.properties[
+          "claudeProviderSwitcher." + k
+        ]?.default,
+    }),
     update: async (k, v) => {
       data[k] = v;
     },
   };
   let secret, action, command, regionCommand;
   const status = { show() {} };
-  const errors = [];
+  const errors = [],
+    logs = [],
+    commands = {},
+    copies = [];
   const vscode = {
+    env: {
+      appName: "Test",
+      clipboard: { writeText: (text) => copies.push(text) },
+    },
+    version: "test",
     ConfigurationTarget: { Global: 1 },
     QuickPickItemKind: { Separator: 1 },
     StatusBarAlignment: { Right: 1 },
@@ -50,11 +64,18 @@ function setup(fail = false) {
     },
     commands: {
       registerCommand: (name, fn) => {
+        commands[name.split(".").pop()] = fn;
         if (name.endsWith("switchProvider")) command = fn;
         if (name.endsWith("modelRegion")) regionCommand = fn;
       },
     },
     window: {
+      createOutputChannel: () => ({
+        appendLine(line) {
+          logs.push(line);
+        },
+        show() {},
+      }),
       createStatusBarItem: () => status,
       createQuickPick() {
         let change, accept, hide;
@@ -95,6 +116,7 @@ function setup(fail = false) {
   const ext = require("./extension");
   Module._load = load;
   const ctx = {
+    extension: { packageJSON: require("./package.json") },
     subscriptions: [],
     globalState: { get: () => proxy.version },
     globalStorageUri: { fsPath: "tmp" },
@@ -107,6 +129,11 @@ function setup(fail = false) {
     },
   };
   return {
+    cfg,
+    vscode,
+    logs,
+    commands,
+    copies,
     window: vscode.window,
     status,
     activate: () => ext.activate(ctx),
@@ -179,6 +206,8 @@ test(
       uv,
       `#!/usr/bin/env node
  const args=process.argv;
+ if(process.env.PYTHONUTF8!=="1"||process.env.PYTHONIOENCODING!=="utf-8")process.exit(2);
+ if(args.includes("-c")){if(process.env.AWS_BEARER_TOKEN_BEDROCK)process.exit(3);console.log("runtime 3.12.3 1.113.5 0.168.1");process.exit(0);}
  const config=JSON.parse(require("fs").readFileSync(args[args.indexOf("--config")+1]));
  require("http").createServer((req,res)=>{
  if(req.headers.authorization!=="Bearer "+process.env.ERGO_MASTER_KEY)res.writeHead(401);
@@ -404,6 +433,7 @@ test("restart replaces a healthy proxy only after the new process starts", async
   await app.activate();
   t.mock.method(proxy, "discover", async () => "/uv");
   t.mock.method(proxy, "healthy", async () => true);
+  t.mock.method(proxy, "probe", async () => "Ready");
   const events = [];
   let count = 0;
   t.mock.method(proxy, "start", async () => {
@@ -428,4 +458,208 @@ test("restart replaces a healthy proxy only after the new process starts", async
   assert.deepEqual(events, ["start1", "start2", "stop1"]);
   assert.equal(app.env().ANTHROPIC_BASE_URL, "http://127.0.0.1:4002");
   assert.match(app.status.tooltip, /Running/);
+});
+
+test("diagnostics are copyable without keys, environment or executable path", async (t) => {
+  const app = setup();
+  app.data["bedrock.apiKey"] = "actual-private-key";
+  await app.activate();
+  await app.pick("bedrock");
+  t.mock.method(proxy, "discover", async (_, details) => {
+    details("0.13.16");
+    return "/private/bin/uv";
+  });
+  app.window.showInformationMessage = async () => "Copy Diagnostics";
+  await app.commands.diagnostics();
+  assert.match(app.copies[0], /uv 0.13.16/);
+  assert.match(app.copies[0], /Bedrock key Configured/);
+  assert.doesNotMatch(app.copies[0], /private|OTHER/);
+});
+
+test("cancel releases lock and retains credentials and active provider", async (t) => {
+  const app = setup();
+  app.data["proxy.models"] = ["example"];
+  await app.activate();
+  await app.pick("bedrock");
+  const before = app.env();
+  t.mock.method(proxy, "discover", async () => "/uv");
+  t.mock.method(proxy, "start", async (...args) => {
+    const opts = args[8];
+    opts.report("Preparing LiteLLM dependencies");
+    app.commands.cancel();
+    opts.signal.throwIfAborted();
+  });
+  await app.pick("proxyModel");
+  assert.deepEqual(app.env(), before);
+  assert.deepEqual(app.errors, []);
+  assert.match(app.logs.join(" "), /Startup cancelled/);
+  await app.pick("subscription");
+  assert.equal(app.env().ANTHROPIC_MODEL, undefined);
+  assert.equal(app.secret(), "old");
+});
+
+test("health failures distinguish authentication, model mismatch and malformed JSON", async (t) => {
+  const request = t.mock.method(
+    global,
+    "fetch",
+    async () => new Response(null, { status: 401 }),
+  );
+  assert.match(await proxy.probe("http://localhost", "fake", "id"), /401/);
+  request.mock.mockImplementation(async () => new Response('{"data":[]}'));
+  assert.match(await proxy.probe("http://localhost", "fake", "id"), /missing/);
+  request.mock.mockImplementation(async () => new Response("invalid"));
+  assert.match(await proxy.probe("http://localhost", "fake", "id"), /JSON/);
+});
+
+test(
+  "encoding failure and separate timeouts never emit raw child output",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const fs = require("node:fs/promises");
+    const dir = await fs.mkdtemp(
+      require("node:path").join(require("node:os").tmpdir(), "startup-"),
+    );
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const uv = dir + "/uv";
+    const logs = [];
+    const start = (opts) =>
+      proxy.start(
+        uv,
+        dir,
+        "private-key",
+        "us-east-1",
+        null,
+        () => {},
+        undefined,
+        "example",
+        { log: (v) => logs.push(v), report: (v) => logs.push(v), ...opts },
+      );
+    const script = async (body) =>
+      fs.writeFile(uv, "#!/usr/bin/env node\n" + body, { mode: 0o700 });
+    const prep =
+      'if(process.argv.includes("-c")){console.log("runtime 3.12.3 1.113.5 0.168.1");process.exit(0)};';
+    await script(
+      prep +
+        'console.error("UnicodeEncodeError: private-key prompt-content "+process.env.ERGO_MASTER_KEY);process.exitCode=1;',
+    );
+    await assert.rejects(start({}), (e) => {
+      logs.push(e.message);
+      return /encoding error.*Exit code 1/.test(e.message);
+    });
+    assert.doesNotMatch(logs.join(" "), /private-key|prompt-content|sk-/);
+    await script("setInterval(()=>{},1000)");
+    await assert.rejects(start({ prepareMs: 100 }), /preparation timed out/);
+    await script(prep + "setInterval(()=>{},1000)");
+    await assert.rejects(start({ startMs: 200 }), /startup timed out/);
+  },
+);
+
+test("status bar cancels startup and reopens provider selection", async (t) => {
+  const app = setup();
+  app.data["proxy.models"] = ["example"];
+  await app.activate();
+  t.mock.method(proxy, "discover", async () => "/uv");
+  let reopened = false;
+  t.mock.method(proxy, "start", async (...args) => {
+    app.window.showQuickPick = async (items) => {
+      if (items.some((i) => i.action === "subscription")) reopened = true;
+      return items.find((i) => i.action === "cancel");
+    };
+    await app.commands.switchProvider();
+    args[8].signal.throwIfAborted();
+  });
+  await app.pick("proxyModel");
+  assert.equal(reopened, true);
+  assert.deepEqual(app.errors, []);
+});
+
+test("retry launches the failed model after releasing the provider lock", async (t) => {
+  const app = setup();
+  app.data["proxy.models"] = ["example"];
+  await app.activate();
+  t.mock.method(proxy, "discover", async () => "/uv");
+  let attempts = 0;
+  t.mock.method(proxy, "start", async () => {
+    if (!attempts++)
+      throw new proxy.StartupError(
+        "Python encountered a Unicode encoding error.",
+      );
+    return {
+      child: {},
+      url: "http://127.0.0.1:4532",
+      token: "sk-" + "a".repeat(64),
+    };
+  });
+  app.window.showErrorMessage = async (message, ...choices) => {
+    assert.match(message, /encoding/);
+    return choices.find((c) => c === "Retry");
+  };
+  await app.pick("proxyModel");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  assert.equal(app.env().ANTHROPIC_MODEL, "example");
+});
+
+test("Restart Extensions with the 0.1 registry defers migration and prevents partial model writes", async (t) => {
+  const app = setup();
+  t.mock.method(proxy, "discover", async () => undefined);
+  const inspect = app.cfg.inspect;
+  app.cfg.inspect = (k) =>
+    k.startsWith("proxy.") || k === "modelNames" || k === "bedrock.modelRegions"
+      ? { globalValue: undefined, defaultValue: undefined }
+      : inspect(k);
+  const before = structuredClone(app.data);
+  const prompts = [],
+    commands = [];
+  app.vscode.commands.executeCommand = async (cmd) => commands.push(cmd);
+  app.window.showInformationMessage = async (text, button) => {
+    prompts.push(text);
+    return prompts.length === 2 ? button : undefined;
+  };
+  await app.activate();
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(commands, []);
+  const choices = ["manage", "add"];
+  app.window.showQuickPick = async (items) => {
+    const key = choices.shift();
+    return items.find((i) => i.action === key);
+  };
+  await app.pick("manage");
+  assert.deepEqual(commands, ["workbench.action.reloadWindow"]);
+  assert.deepEqual(app.data, before);
+  assert.equal(app.secret(), undefined);
+  assert.deepEqual(app.errors, []);
+  app.cfg.inspect = inspect;
+  await app.activate();
+  assert.equal(app.secret(), "old");
+  assert.equal(prompts.length, 2);
+  assert.equal(app.data["bedrock.apiKey"], undefined);
+});
+test("unregistered model setting at save rolls back and offers reload", async (t) => {
+  const app = setup();
+  await app.activate();
+  t.mock.method(proxy, "discover", async () => undefined);
+  const update = app.cfg.update;
+  app.cfg.update = async (k, v) => {
+    if (k === "modelNames")
+      throw Error(
+        "Unable to write to User Settings because claudeProviderSwitcher.modelNames is not a registered configuration.",
+      );
+    return update(k, v);
+  };
+  const choices = ["manage", "add", "proxy", "us-west-2"];
+  const inputs = ["global.amazon.ergo-1.0", "Amazon Ergo 1.0"];
+  app.window.showQuickPick = async (items) => {
+    const k = choices.shift();
+    return items.find((i) => i.action === k || i.type === k || i.value === k);
+  };
+  app.window.showInputBox = async () => inputs.shift();
+  const prompts = [];
+  app.window.showInformationMessage = async (_, button) => {
+    prompts.push(button);
+  };
+  await app.pick("manage");
+  assert.deepEqual(prompts, ["Reload Window"]);
+  assert.equal(app.data["proxy.models"], undefined);
+  assert.deepEqual(app.errors, []);
 });

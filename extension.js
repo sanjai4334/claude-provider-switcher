@@ -9,6 +9,32 @@ const secretName = "bedrock.apiKey";
 const warn = (message) => vscode.window.showWarningMessage(message);
 const legacy = () => (settings().get(secretName) || "").trim();
 
+// Restart Extensions can load new code while the window still has the
+// previous settings registry. inspect() can return an object even then.
+// These settings all declare a non-null default in package.json.
+const modelSettings = ["proxy.models", "modelNames", "bedrock.modelRegions"];
+function missingSettings(keys) {
+  const config = settings();
+  return keys.filter((key) => config.inspect(key)?.defaultValue == null);
+}
+
+function requestSettingsReload(keys) {
+  log(
+    "Window reload required. Unregistered switcher settings: " +
+      keys.join(", "),
+  );
+  return promptReload(
+    "Reload this window to finish updating Claude AWS Provider Switcher. The editor hasn't loaded the new model settings yet.",
+  );
+}
+
+function settingsReady(keys) {
+  const missing = missingSettings(keys);
+  if (!missing.length) return true;
+  void requestSettingsReload(missing);
+  return false;
+}
+
 async function saveKey(key) {
   await context.secrets.store(secretName, key);
   if ((await context.secrets.get(secretName)) !== key) throw Error("storage");
@@ -108,6 +134,7 @@ async function locateUv() {
 }
 
 async function setupUv() {
+  if (!settingsReady(["proxy.uvPath"])) return;
   const win = process.platform === "win32";
   const platform = win
     ? "Windows"
@@ -213,8 +240,19 @@ async function switchProxy(selected, resume = false, force = false) {
     return void warn(
       "Custom Claude endpoint, credentials or model overrides detected. Remove those overrides before enabling LiteLLM.",
     );
-  const uv = await locateUv();
-  if (!uv) return;
+  log("Checking uv availability on " + process.platform + " " + process.arch);
+  const uv = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Window,
+      title: "Checking uv availability…",
+    },
+    () => locateUv(),
+  );
+  if (!uv) {
+    log("No uv executable selected");
+    return;
+  }
+  log("uv available · LiteLLM " + proxy.version + " · Python UTF-8 enabled");
   const key = await requireKey();
   if (!key) return;
   if (context.globalState.get("approvedLiteLLM") !== proxy.version) {
@@ -228,6 +266,9 @@ async function switchProxy(selected, resume = false, force = false) {
     if (!choice) return;
     await context.globalState.update("approvedLiteLLM", proxy.version);
   }
+  controller = new AbortController();
+  stage = "Preparing LiteLLM";
+  lastError = undefined;
   loading = selected;
   updateStatusBar(bar);
   let next;
@@ -237,7 +278,7 @@ async function switchProxy(selected, resume = false, force = false) {
         token: env.ANTHROPIC_AUTH_TOKEN,
       }
     : undefined;
-  let cancelled = false;
+  const { signal } = controller;
   try {
     next = await vscode.window.withProgress(
       {
@@ -245,10 +286,9 @@ async function switchProxy(selected, resume = false, force = false) {
         cancellable: true,
         title: "Starting " + selected + " via LiteLLM…",
       },
-      (_, cancellation) => {
+      (progress, cancellation) => {
         cancellation?.onCancellationRequested(() => {
-          cancelled = true;
-          proxy.stop(starting);
+          cancelStartup();
         });
         return proxy.start(
           uv,
@@ -256,8 +296,9 @@ async function switchProxy(selected, resume = false, force = false) {
           key,
           modelRegion(selected),
           previous,
-          (child) => {
+          (child, message) => {
             if (running?.child === child) {
+              log("LiteLLM stopped. " + message);
               running = undefined;
               proxyState = "Unavailable";
               updateStatusBar(bar);
@@ -266,22 +307,43 @@ async function switchProxy(selected, resume = false, force = false) {
           },
           (child) => {
             starting = child;
-            if (cancelled) proxy.stop(child);
+            if (signal.aborted) proxy.stop(child);
           },
           selected,
+          {
+            signal,
+            log,
+            runtime: (value) => (runtime = value),
+            prepareMs: (settings().get("proxy.prepareTimeout") || 900) * 1000,
+            startMs: (settings().get("proxy.startupTimeout") || 90) * 1000,
+            report: (message) => {
+              stage = message;
+              log(message);
+              progress?.report({ message });
+              updateStatusBar(bar);
+            },
+          },
         );
       },
     );
-    if (cancelled) {
+    if (signal.aborted) {
       proxy.stop(next?.child);
       return;
     }
   } catch (error) {
-    if (cancelled) return;
+    if (signal.aborted) {
+      if (active && !running) proxyState = "Unavailable";
+      log("Startup cancelled");
+      return;
+    }
+    failedModel = selected;
     if (active && !running) proxyState = "Unavailable";
     throw error;
   } finally {
     starting = undefined;
+    controller = undefined;
+    stage = undefined;
+    loading = undefined;
   }
   if (resume) {
     running = next;
@@ -336,26 +398,153 @@ async function applyProvider(entries, disable) {
   }
 }
 
-let busy = false;
+let failedModel, output, controller, stage, lastError, runtime;
+function log(message) {
+  output.appendLine(new Date().toISOString() + "  " + message);
+}
+function cancelStartup() {
+  if (!controller || controller.signal.aborted) return;
+  log("Cancellation requested");
+  controller.abort();
+}
+async function startupMenu() {
+  const pending = controller;
+  const picked = await vscode.window.showQuickPick(
+    [
+      row("cancel", "close", "Cancel startup and switch provider"),
+      row("logs", "output", "View Logs"),
+      row("diagnostics", "pulse", "Run Diagnostics"),
+    ],
+    { title: stage || "Starting LiteLLM" },
+  );
+  if (picked?.action === "logs") output.show();
+  if (picked?.action === "diagnostics") return diagnostics();
+  if (picked?.action === "cancel" && controller === pending) {
+    reopen = true;
+    cancelStartup();
+  }
+}
+async function diagnostics() {
+  let uvVersion = "Not found";
+  const executable = await proxy.discover(
+    settings().get("proxy.uvPath") || settings().get("ergo.uvPath"),
+    (v) => (uvVersion = v),
+  );
+  const { provider, model } = getActiveState();
+  let credentials = "Unavailable";
+  try {
+    credentials =
+      (await context.secrets.get(secretName)) ||
+      legacy() ||
+      getClaudeEnvVars().some(
+        (e) => e.name === "AWS_BEARER_TOKEN_BEDROCK" && e.value,
+      )
+        ? "Configured"
+        : "Missing";
+  } catch {}
+  const state = stage || (await checkProxy());
+  const safeId =
+    /^[a-zA-Z0-9._:-]{1,150}$/.test(model) && !model.startsWith("arn:")
+      ? model
+      : "Custom ID omitted";
+  const region = modelRegion(model);
+  const summary = [
+    "Claude AWS Provider Switcher " + context.extension.packageJSON.version,
+    process.platform +
+      " " +
+      process.arch +
+      " · " +
+      vscode.env.appName +
+      " " +
+      vscode.version,
+    "uv " + uvVersion,
+    (runtime ? "Last prepared · " + runtime : null) ||
+      "LiteLLM " + proxy.version + " targeted · Python runtime not yet checked",
+    "Python UTF-8 enabled for proxy processes",
+    "Bedrock key " + credentials,
+    "Provider " + provider,
+    ...(model
+      ? [
+          "Model " + safeId,
+          "Configured region " +
+            (/^[a-z]{2}(-[a-z]+)+-\d+$/.test(region) ? region : "Invalid"),
+        ]
+      : []),
+    "Local proxy " + state,
+    ...(lastError ? ["Last error · " + lastError] : []),
+  ].join("\n");
+  const choice = await vscode.window.showInformationMessage(
+    "Provider diagnostics",
+    {
+      modal: true,
+      detail:
+        summary +
+        (executable
+          ? "\n\nLocal uv path (excluded from copy)\n" + executable
+          : ""),
+    },
+    "Copy Diagnostics",
+    "View Logs",
+  );
+  if (choice === "Copy Diagnostics")
+    await vscode.env.clipboard.writeText(summary);
+  if (choice === "View Logs") output.show();
+}
+
+let busy = false,
+  reopen = false;
 async function run(action) {
-  if (busy)
-    return warn(
-      "Provider setup is in progress. Cancel the startup notification to switch providers.",
-    );
+  if (busy) {
+    if (controller) return startupMenu();
+    return;
+  }
   busy = true;
   try {
     await action();
-  } catch {
-    vscode.window.showErrorMessage(
-      "Provider setup failed. Check IDE secret storage, settings permissions, uv and LiteLLM availability. Select the provider to retry.",
+  } catch (error) {
+    // If registration changed between preflight and update, storeModel
+    // has already attempted rollback. Never log the raw IDE exception.
+    const unknown = error?.message?.match(
+      /claudeProviderSwitcher\.([a-zA-Z.]+) is not a registered configuration/i,
     );
+    if (unknown) {
+      void requestSettingsReload([unknown[1]]);
+      return;
+    }
+    lastError =
+      error instanceof proxy.StartupError
+        ? error.message
+        : "Provider setup failed. Check IDE secret storage, executable and settings permissions.";
+    log("ERROR " + lastError);
+    const retry = loading || failedModel;
+    failedModel = undefined;
+    Promise.resolve(
+      vscode.window.showErrorMessage(
+        lastError,
+        "View Logs",
+        ...(retry ? ["Retry"] : []),
+      ),
+    ).then((choice) => {
+      if (choice === "View Logs") output.show();
+      if (choice === "Retry")
+        return run(() =>
+          proxyModels().includes(retry)
+            ? switchProxy(retry, false, true)
+            : showProviderPicker(),
+        );
+    });
   } finally {
     loading = undefined;
-    updateStatusBar(bar);
+    stage = undefined;
+    controller = undefined;
     busy = false;
+    updateStatusBar(bar);
+    if (reopen) {
+      reopen = false;
+      void run(showProviderPicker);
+    }
   }
 }
-
 const BEDROCK_ENV_KEYS = new Set([
   "CLAUDE_CODE_USE_BEDROCK",
   "AWS_REGION",
@@ -446,7 +635,7 @@ function updateStatusBar(statusBar) {
   const name = formatShortModel(model);
   if (loading) {
     statusBar.text = "$(loading~spin) Starting " + formatShortModel(loading);
-    statusBar.tooltip = "Starting LiteLLM";
+    statusBar.tooltip = stage + " · Click to cancel, switch or view logs";
   } else if (provider === "subscription") {
     statusBar.text = "$(sparkle) Claude Subscription";
     statusBar.tooltip = "Claude Pro / Max\nClick to switch provider";
@@ -656,6 +845,7 @@ function modelRegion(id) {
 }
 
 async function configureRegion() {
+  if (!settingsReady(["bedrock.modelRegions"])) return;
   const models = settings().get("bedrock.models") || [];
   const picked = await vscode.window.showQuickPick(
     [
@@ -810,14 +1000,17 @@ async function checkProxy() {
   const env = Object.fromEntries(
     getClaudeEnvVars().map((e) => [e.name, e.value]),
   );
-  const ok = await proxy.healthy(
+  const result = await proxy.probe(
     env.ANTHROPIC_BASE_URL,
     env.ANTHROPIC_AUTH_TOKEN,
     active.model,
   );
-  proxyState = ok ? "Running" : "Unavailable";
+  proxyState = result === "Ready" ? "Running" : "Unavailable";
+  if (proxyState === "Unavailable") log(result);
   updateStatusBar(bar);
-  return proxyState;
+  return proxyState === "Unavailable"
+    ? proxyState + " · " + result
+    : proxyState;
 }
 
 const validRegion = (value) =>
@@ -853,12 +1046,26 @@ async function manage() {
   );
   if (active.provider === "proxy")
     items.push(row("restart", "refresh", "Restart Proxy"));
+  items.push(
+    section("Troubleshooting"),
+    row("diagnostics", "pulse", "Run Diagnostics"),
+    row("logs", "output", "View Logs"),
+  );
   const picked = await vscode.window.showQuickPick(items, {
     title: "Manage Providers & Models",
     placeHolder: "Choose a setting",
   });
   if (!picked) return;
+  if (
+    ["add", "edit", "remove"].includes(picked.action) &&
+    !settingsReady(modelSettings)
+  )
+    return;
   switch (picked.action) {
+    case "diagnostics":
+      return diagnostics();
+    case "logs":
+      return output.show();
     case "back":
       return showProviderPicker();
     case "add":
@@ -1090,7 +1297,10 @@ async function storeModel(old, next) {
 
 async function activate(ctx) {
   context = ctx;
-  await migrate();
+  output = vscode.window.createOutputChannel("Claude Provider Switcher");
+  const missing = missingSettings([...modelSettings, "proxy.uvPath"]);
+  if (missing.length) void requestSettingsReload(missing);
+  else await migrate();
   const statusBar = (bar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
     100,
@@ -1100,6 +1310,18 @@ async function activate(ctx) {
 
   context.subscriptions.push(
     statusBar,
+    output,
+    vscode.commands.registerCommand("claudeProviderSwitcher.logs", () =>
+      output.show(),
+    ),
+    vscode.commands.registerCommand(
+      "claudeProviderSwitcher.diagnostics",
+      diagnostics,
+    ),
+    vscode.commands.registerCommand(
+      "claudeProviderSwitcher.cancel",
+      cancelStartup,
+    ),
     vscode.commands.registerCommand(
       "claudeProviderSwitcher.switchProvider",
       () => run(showProviderPicker),
@@ -1135,6 +1357,10 @@ async function activate(ctx) {
 }
 
 function deactivate() {
+  if (controller) {
+    controller.abort();
+    starting = undefined;
+  }
   shutdown();
 }
 

@@ -2,7 +2,7 @@
   "name": "claude-aws-provider-switcher",
   "displayName": "Claude AWS Provider Switcher",
   "description": "Switch Claude Code between Claude Subscription, native Bedrock and compatible Bedrock models via LiteLLM.",
-  "version": "0.4.0",
+  "version": "0.5.1",
   "publisher": "sanjai4334",
   "author": {
     "name": "Sanjai"
@@ -51,6 +51,18 @@
       {
         "command": "claudeProviderSwitcher.manage",
         "title": "Claude: Manage Providers & Models"
+      },
+      {
+        "command": "claudeProviderSwitcher.diagnostics",
+        "title": "Claude: Run Diagnostics"
+      },
+      {
+        "command": "claudeProviderSwitcher.logs",
+        "title": "Claude: View Provider Logs"
+      },
+      {
+        "command": "claudeProviderSwitcher.cancel",
+        "title": "Claude: Cancel Proxy Startup"
       }
     ],
     "configuration": {
@@ -129,6 +141,22 @@
             "type": "string"
           },
           "description": "Custom display names keyed by Bedrock model ID."
+        },
+        "claudeProviderSwitcher.proxy.prepareTimeout": {
+          "type": "integer",
+          "scope": "machine",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 900,
+          "description": "Time allowed for uv dependency preparation in seconds."
+        },
+        "claudeProviderSwitcher.proxy.startupTimeout": {
+          "type": "integer",
+          "scope": "machine",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 90,
+          "description": "Time allowed for local LiteLLM startup in seconds."
         }
       }
     }
